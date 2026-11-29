@@ -417,7 +417,12 @@ const cfgBar = () => { const c=Store.get("config","bar")||{}; return {...BAR_DEF
 const cfgPrivado = () => ({telefono:"",email:"",...(Store.get("config","privado")||{})});
 const cfgReglas = () => ({...REGLAS_DEF,...(Store.get("config","reglas")||{})});
 const mesasN = () => Math.max(1,Math.min(99,+cfgBar().mesas||20));
-const zonaDe = n => n<=+cfgBar().interiorHasta?"Interior":"Terraza";
+// Barra: los clientes que piden de pie o sentados en la barra (sin mesa) llevan una cuenta propia.
+// Se guardan como «mesas» 101, 102… (Barra 1, Barra 2…): no chocan con las mesas reales (máx. 99) ni tienen tarjeta NFC.
+const BARRA0 = 100, BARRA_MAX = 40;
+const esBarra = n => +n>BARRA0 && +n<=BARRA0+BARRA_MAX;
+const nomMesa = n => esBarra(n) ? `Barra ${n-BARRA0}` : `Mesa ${n}`;
+const zonaDe = n => esBarra(n)?"Barra":n<=+cfgBar().interiorHasta?"Interior":"Terraza";
 const cams = () => cfgBar().camareros;
 // ¿La carta que se ve es la de ejemplo? (solo entonces se avisa al cliente en el pie de la carta)
 const esCartaEjemplo = () => JSON.stringify(cfgCarta().platos)===(esCartaEjemplo.j||(esCartaEjemplo.j=JSON.stringify(PLATOS_DEF)));
@@ -480,10 +485,14 @@ const dP = p => LANG==="en"&&p.en?p.en[1]:LANG==="pt"&&p.pt?p.pt[1]:p.d;
 const sT = (s,i) => { const k=i===2?1:0, tr=LANG!=="es"&&s[LANG]; return (tr&&tr[k])||(k?s.nota:s.n)||""; };
 const alN = k => (LANG==="es"?ALERGENOS[k].n:ALERGENOS[k][LANG])||ALERGENOS[k].n;
 const mesa = n => Store.get("mesas",n) || {n, abierta:false, consumo:[], cuenta:null, desde:null};
+const cuentasBarra = () => Array.from({length:BARRA_MAX},(_,i)=>mesa(BARRA0+i+1)).filter(m=>m.abierta);
+const nuevaBarra = () => { for(let i=1;i<=BARRA_MAX;i++) if(!mesa(BARRA0+i).abierta) return BARRA0+i; return null; };
+// «2× Caña, 1× Croquetas»: lo que lleva tomado una cuenta, agrupado por producto
+const resumenConsumo = m => { const g={}; (m.consumo||[]).forEach(x=>{ g[x.n]=(g[x.n]||0)+(+x.q||0); }); return Object.entries(g).map(([n,q])=>`${q}× ${n}`).join(", "); };
 const totalMesa = m => (m.consumo||[]).reduce((a,x)=>a+x.p*x.q,0);
 const avisosAbiertos = () => Store.all("avisos").filter(a=>!a.atendido);
 const escalado = a => !a.atendido && !a.info && (ahora()-a.t)/1000 >= cfgTurno().escala;
-const lugar = x => x.llevar ? `Para llevar ${x.codigo}` : `Mesa ${x.mesa}`;
+const lugar = x => x.llevar ? `Para llevar ${x.codigo}` : nomMesa(x.mesa);
 // Enlaces NFC: cada mesa tiene un código secreto; sin él no se puede pedir
 const tokenDe = n => (Store.get("nfc",n)||{}).token||"";
 const baseURL = () => location.href.split("#")[0].split("?")[0] + "?r=" + TENANT;
@@ -683,12 +692,12 @@ const Acc = {
     const extra = estado==="preparando"?{inicioT:ahora()}:estado==="listo"?{listoT:ahora()}:{};
     await Store.set("tickets",tid,{...k,estado,...extra});
     if(estado==="listo"){
-      const p=Store.get("pedidos",k.pedido);
-      if(p && Store.all("tickets").filter(x=>x.pedido===k.pedido).every(x=>x.id===tid || x.estado==="listo")){
-        await Store.set("pedidos",p.id,{...p,listoT:ahora()});
-        // Aviso al camarero (pedido de mesa) o a barra (para llevar): el plato está listo para servir o entregar
-        { const id=nid(); await Store.set("avisos",id,{id,mesa:p.mesa||0,llevar:!!p.llevar,codigo:p.codigo||"",tipo:"listo",det:(p.llevar?`${p.nombre} · `:"")+p.items.map(x=>`${x.q}× ${x.n}`).join(", "),t:ahora(),pedido:p.id,atendido:null}); }
-      }
+      const p=Store.get("pedidos",k.pedido), todos=!!p && Store.all("tickets").filter(x=>x.pedido===k.pedido).every(x=>x.id===tid || x.estado==="listo");
+      if(todos) await Store.set("pedidos",p.id,{...(Store.get("pedidos",p.id)||p),listoT:ahora()});
+      // Aviso al camarero (pedido de mesa) o a barra (para llevar): el plato está listo para servir o entregar.
+      // En una cuenta de barra la bebida la pone la propia barra: se avisa en cuanto cocina termina su parte.
+      const aviso = p && (esBarra(p.mesa) ? k.dest==="cocina" : todos);
+      if(aviso){ const id=nid(); const its=esBarra(p.mesa)?k.items:p.items; await Store.set("avisos",id,{id,mesa:p.mesa||0,llevar:!!p.llevar,codigo:p.codigo||"",tipo:"listo",det:(p.llevar?`${p.nombre} · `:"")+its.map(x=>`${x.q}× ${x.n}`).join(", "),t:ahora(),pedido:p.id,atendido:null}); }
     }
   },
   carta(patch){ const c=cfgCarta(); return Store.set("config","carta",{secciones:patch.secciones||c.secciones,platos:patch.platos||c.platos,agotados:{...c.agotados,...(patch.agotados||{})}}); },
@@ -722,7 +731,7 @@ function resumen(dias=0){
   const t0=inicioDia(dias);
   const pedidos=Store.all("pedidos").filter(p=>p.t>=t0&&!p.rechazado);
   const cuentas=Store.all("cuentas").filter(c=>c.t>=t0);
-  const abiertas=Store.all("mesas").filter(m=>m.abierta);
+  const abiertas=Store.all("mesas").filter(m=>m.abierta&&!esBarra(m.n));
   const fact=cuentas.reduce((a,c)=>a+c.total,0);
   const tks=Store.all("tickets").filter(k=>k.t>=t0 && k.listoT);
   const cocinaMedia=tks.length?tks.reduce((a,k)=>a+(k.listoT-k.t),0)/tks.length:null;
@@ -2254,7 +2263,7 @@ function VCamarero(){
       <div class="c-cuerpo">
         ${sub==="avisos"?(av.length?av.map(a=>{ const es=escalado(a), ajeno=a.mesa&&camDe(a.mesa)&&camDe(a.mesa)!==yo;
           return `<div class="aviso ${a.tipo} ${es?"escalado":""}">
-            <div class="m ${a.llevar?"ll":""}">${a.llevar?esc(a.codigo):a.mesa}</div>
+            <div class="m ${a.llevar?"ll":""}">${a.llevar?esc(a.codigo):esBarra(a.mesa)?"B"+(a.mesa-BARRA0):a.mesa}</div>
             <div class="q">${ico((TIPO[a.tipo]||TIPO.pedido).i)}${tipoTxt(a)}</div>
             <div class="det">${esc(a.det)}</div>
             <div class="acc">${accionAviso(a)}</div>
@@ -2276,7 +2285,7 @@ function VCamarero(){
     if(await clicValidar(t,yo)) return;
     if(await clicReserva(t,yo)) return;
     const ok=t.closest("[data-ok]"); if(ok){ const a=Store.get("avisos",ok.dataset.ok); await Acc.atender(ok.dataset.ok,yo); if(a&&!a.info&&a.tipo!=="validar") toast(a.tipo==="llamada"?`Te encargas de la mesa ${a.mesa}. Suma en tu ranking.`:`Vas a la mesa ${a.mesa}. Los demás ya no lo ven.`); return; }
-    const sv=t.closest("[data-servir]"); if(sv){ const a=Store.get("avisos",sv.dataset.servir); await Acc.servir(sv.dataset.servir,yo); toast(a&&a.llevar?`${a.codigo} entregado y cobrado.`:`Mesa ${a?a.mesa:""}: servido. El cliente lo ve en su móvil.`); return; }
+    const sv=t.closest("[data-servir]"); if(sv){ const a=Store.get("avisos",sv.dataset.servir); await Acc.servir(sv.dataset.servir,yo); toast(a&&a.llevar?`${a.codigo} entregado y cobrado.`:a&&esBarra(a.mesa)?`${nomMesa(a.mesa)}: servido.`:`Mesa ${a?a.mesa:""}: servido. El cliente lo ve en su móvil.`); return; }
     if(t.closest("[data-tomar]")) return Comanda.abrir(null,yo);
     const nm=t.closest("[data-nota-mesa]"); if(nm){ const n=+nm.dataset.notaMesa; hojaMesa=null; pintar(); return Comanda.abrir(n,yo); }
     const mb=t.closest("[data-mesa]"); if(mb){ hojaMesa=+mb.dataset.mesa; return pintar(); }
@@ -2457,7 +2466,7 @@ function VFichar(){
 // Tomar nota: comanda manual del personal (camarero o barra). Va directa a cocina y barra, ya aceptada, a nombre de quien la toma.
 const Comanda = {
   // Comanda rápida del camarero: Rápido (lo más pedido) · Bebidas · Comida. Un toque = una unidad.
-  abrir(n,por){ this.por=por; this.n=n||null; this.car={}; this.nota=""; this.tab="rapido"; this.sub={}; this.q=""; this.cesta=false; this.enviando=false; this.pop=this.popularidad(); this.pintar(); },
+  abrir(n,por,desde){ this.por=por; this.desde=desde||""; this.n=n||null; this.car={}; this.nota=""; this.tab=desde==="barra"&&this.grupos().bebidas.length?"bebidas":"rapido"; this.sub={}; this.q=""; this.cesta=false; this.enviando=false; this.pop=this.popularidad(); this.pintar(); },
   cerrar(){ this.n=null; this.car={}; this.nota=""; this.enviando=false; this.cesta=false; if(this.el){ this.el.remove(); this.el=null; } document.body.classList.remove("cx-abierta"); },
   // Lo que más se pide (últimos 30 días): sale de los pedidos y de las cuentas cobradas
   popularidad(){ const desde=ahora()-30*864e5, m={};
@@ -2488,9 +2497,9 @@ const Comanda = {
   },
   pie(){ const c=this.cuenta(), d=this.porDest();
     if(this.cesta){ const L=Object.entries(this.car).filter(([,q])=>q>0);
-      return `<div class="cx-cesta"><div class="cx-cesta-cab"><b>Comanda · Mesa ${this.n}</b><button class="cx-link" data-x-cesta>Seguir añadiendo</button></div>
+      return `<div class="cx-cesta"><div class="cx-cesta-cab"><b>Comanda · ${nomMesa(this.n)}</b><button class="cx-link" data-x-cesta>Seguir añadiendo</button></div>
         <ul>${L.map(([k,q])=>{ const it=carta().find(p=>p.id===k)||{n:k,p:0}; return `<li><span class="n">${esc(it.n)}</span><span class="cx-ctr"><button data-x-menos="${esc(k)}" aria-label="Quitar uno">−</button><b>${q}</b><button data-x-add="${esc(k)}" aria-label="Añadir uno">+</button></span><span class="p">${eur(it.p*q)}</span></li>`; }).join("")||`<li class="cx-vacio">Todavía no hay nada.</li>`}</ul>
-        <textarea id="cx-nota" rows="2" maxlength="200" placeholder="Anotaciones: sin cebolla, poco hecho, para compartir…">${esc(this.nota)}</textarea></div>`
+        <textarea id="cx-nota" rows="2" maxlength="200" placeholder="${esBarra(this.n)?"Quién es o anotaciones: el del fondo, para compartir…":"Anotaciones: sin cebolla, poco hecho, para compartir…"}">${esc(this.nota)}</textarea></div>`
         +`<button class="cx-env" data-x-enviar ${c?"":"disabled"}>${c?`Enviar · ${eur(this.total())}<small>${[d.cocina?`${d.cocina} a cocina`:"",d.barra?`${d.barra} a barra`:""].filter(Boolean).join(" · ")}</small>`:"Añade algo para enviar"}</button>`; }
     return `<div class="cx-barra"><button class="cx-ver" data-x-cesta ${c?"":"disabled"}><i>${c}</i><span>${c?"Ver comanda":"Comanda vacía"}</span><b>${eur(this.total())}</b></button><button class="cx-env cx-env-p" data-x-enviar ${c?"":"disabled"}>Enviar</button></div>`; },
   pintar(){
@@ -2498,12 +2507,16 @@ const Comanda = {
     const yo=this.por;
     if(!this.n){ const todas=Array.from({length:mesasN()},(_,i)=>mesa(i+1)), mias=todas.filter(m=>camDe(m.n)===yo), resto=todas.filter(m=>camDe(m.n)!==yo);
       const b=m=>`<button data-x-mesa="${m.n}" class="${m.abierta?"oc":""}"><b>${m.n}</b><small>${m.abierta?(camDe(m.n)&&camDe(m.n)!==yo?esc(nomCam(camDe(m.n))):"ocupada"):"libre"}</small></button>`;
-      this.el.innerHTML=`<div class="cx" role="dialog" aria-modal="true" tabindex="-1" aria-label="Tomar comanda"><div class="cx-cab"><div><small>Tomar comanda</small><h3>¿Qué mesa?</h3></div><button class="cx-x" data-x-cerrar aria-label="Cerrar">✕</button></div>
-        <div class="cx-scroll">${mias.length?`<p class="cx-tit">Tus mesas</p><div class="cx-mesas">${mias.map(b).join("")}</div>`:""}<p class="cx-tit">${mias.length?"Resto de la sala":"Sala"}</p><div class="cx-mesas">${resto.map(b).join("")}</div></div></div>`; return; }
+      // Barra: «Nueva» abre una cuenta de barra; las abiertas salen con lo que llevan
+      const nb=nuevaBarra(), bs=cuentasBarra();
+      const barraH=`<p class="cx-tit">En la barra</p><div class="cx-mesas">${nb?`<button data-x-mesa="${nb}" class="cx-nb"><b>+</b><small>Nueva</small></button>`:""}${bs.map(m=>`<button data-x-mesa="${m.n}" class="oc"><b>B${m.n-BARRA0}</b><small>${eur(pendienteMesa(m))}</small></button>`).join("")}</div>`;
+      const salaH=`${mias.length?`<p class="cx-tit">Tus mesas</p><div class="cx-mesas">${mias.map(b).join("")}</div>`:""}<p class="cx-tit">${mias.length?"Resto de la sala":"Sala"}</p><div class="cx-mesas">${resto.map(b).join("")}</div>`;
+      this.el.innerHTML=`<div class="cx" role="dialog" aria-modal="true" tabindex="-1" aria-label="Tomar comanda"><div class="cx-cab"><div><small>Tomar comanda</small><h3>${this.desde==="barra"?"¿Barra o mesa?":"¿Qué mesa?"}</h3></div><button class="cx-x" data-x-cerrar aria-label="Cerrar">✕</button></div>
+        <div class="cx-scroll">${this.desde==="barra"?barraH+salaH:salaH+barraH}</div></div>`; return; }
     const g=this.grupos(), tabs=[["rapido","Rápido"],...(g.bebidas.length?[["bebidas","Bebidas"]]:[]),...(g.comida.length?[["comida","Comida"]]:[])];
     const scrollY=(this.el.querySelector(".cx-scroll")||{}).scrollTop||0, mismo=this._ult===this.tab+"|"+(this.sub[this.tab]||"")+"|"+this.q;
-    this.el.innerHTML=`<div class="cx" role="dialog" aria-modal="true" tabindex="-1" aria-label="Comanda de la mesa ${this.n}">
-      <div class="cx-cab"><div><small>${esc(zonaDe(this.n))} · ${esc(nomCam(yo)||"Barra")}</small><h3>Mesa ${this.n} <button class="cx-link" data-x-cambiar>Cambiar</button></h3></div><button class="cx-x" data-x-cerrar aria-label="Cerrar">✕</button></div>
+    this.el.innerHTML=`<div class="cx" role="dialog" aria-modal="true" tabindex="-1" aria-label="Comanda · ${nomMesa(this.n)}">
+      <div class="cx-cab"><div><small>${esBarra(this.n)?"Cuenta de barra":esc(zonaDe(this.n))}${esCam(yo)?" · "+esc(nomCam(yo)):""}</small><h3>${nomMesa(this.n)} <button class="cx-link" data-x-cambiar>Cambiar</button></h3></div><button class="cx-x" data-x-cerrar aria-label="Cerrar">✕</button></div>
       <div class="cx-tabs" role="tablist">${tabs.map(([k,t])=>`<button role="tab" data-x-tab="${k}" aria-selected="${!this.q&&this.tab===k}">${t}</button>`).join("")}<label class="cx-bus"><span class="oculto">Buscar</span><input type="search" id="cx-bus" placeholder="Buscar…" value="${esc(this.q)}" autocomplete="off"></label></div>
       <div class="cx-scroll">${this.cuerpo()}</div>
       <div class="cx-pie" id="cx-pie">${this.pie()}</div></div>`;
@@ -2528,7 +2541,7 @@ const Comanda = {
     if(t.closest("[data-x-cesta]")){ const nota=this.el.querySelector("#cx-nota"); if(nota) this.nota=nota.value; this.cesta=!this.cesta&&this.cuenta()>0; return this.refrescar(); }
     if(t.closest("[data-x-enviar]")){ if(this.enviando||!this.cuenta()) return; this.enviando=true;
       const n=this.n, c=this.cuenta(), nota=(this.el.querySelector("#cx-nota")||{}).value??this.nota;
-      try{ const ok=await Acc.comanda(n,{...this.car},String(nota||"").trim(),this.por); if(!ok) throw 0; toast(`Mesa ${n}: ${c} ${c===1?"producto enviado":"productos enviados"} a cocina y barra.`); this.cerrar(); }
+      try{ const ok=await Acc.comanda(n,{...this.car},String(nota||"").trim(),this.por); if(!ok) throw 0; toast(`${nomMesa(n)}: ${c} ${c===1?"producto apuntado":"productos apuntados"} y enviados a cocina y barra.`); this.cerrar(); }
       catch(err){ this.enviando=false; toast("No se ha podido enviar la comanda. Inténtalo otra vez."); } } }
 };
 // Si un camarero con la sesión iniciada acerca su móvil a la tarjeta de una mesa, puede tomar la comanda de esa mesa
@@ -2546,11 +2559,17 @@ function VKds({dest}){
   // Barra: avisos de las mesas (llamar al camarero, pedir la cuenta) y cobro de mesas, igual que en Camarero
   let vistosA=null;
   const quienB=fijoF||"barra";
-  const avisosB=()=>dest==="barra"&&Store.personal()?avisosAbiertos().filter(a=>a.mesa&&!a.llevar&&["llamada","cuenta"].includes(a.tipo)).sort((a,b)=>a.t-b.t):[];
+  const avisosB=()=>dest==="barra"&&Store.personal()?avisosAbiertos().filter(a=>a.mesa&&!a.llevar&&(["llamada","cuenta"].includes(a.tipo)||(a.tipo==="listo"&&esBarra(a.mesa)))).sort((a,b)=>a.t-b.t):[];
   const mesasCobro=()=>dest==="barra"&&Store.personal()?Array.from({length:mesasN()},(_,i)=>mesa(i+1)).filter(m=>m.abierta&&(cuentaDe(m.n)||(pagadoMesa(m)>0&&pendienteMesa(m)<=0))):[];
   const avHTML=()=>{ const av=avisosB(); if(!av.length) return "";
     return `<div class="k-ent" style="margin:0 0 14px;padding:12px;border:2px solid #4a90d9;border-radius:14px;background:rgba(74,144,217,.12)"><h2 style="margin:0 0 8px;font-size:15px">${ico("bell")} Avisos de mesa · ${av.length}</h2>
-      ${av.map(a=>`<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid rgba(255,255,255,.12)"><div><b>Mesa ${a.mesa}</b> · ${esc(tipoTxt(a))} · hace <span data-desde="${a.t}">${mmss(ahora()-a.t)}</span>${a.det?`<br><span>${esc(a.det)}</span>`:""}</div><button class="b-ui verde" data-av="${a.id}">Yo me encargo</button></div>`).join("")}</div>`; };
+      ${av.map(a=>`<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid rgba(255,255,255,.12)"><div><b>${nomMesa(a.mesa)}</b> · ${esc(tipoTxt(a))} · hace <span data-desde="${a.t}">${mmss(ahora()-a.t)}</span>${a.det?`<br><span>${esc(a.det)}</span>`:""}</div>${a.tipo==="listo"?`<button class="b-ui verde" data-serv-b="${a.id}">Servido</button>`:`<button class="b-ui verde" data-av="${a.id}">Yo me encargo</button>`}</div>`).join("")}</div>`; };
+  // Clientes en la barra: cada grupo lleva su cuenta (Barra 1, Barra 2…); se pide con la carta como el camarero y se cobra aquí
+  const barraHTML=()=>{ if(dest!=="barra"||!Store.personal()) return ""; const bs=cuentasBarra();
+    return `<div class="k-ent k-barra" style="margin:0 0 14px;padding:12px;border:2px solid #c9a24a;border-radius:14px;background:rgba(201,162,74,.12)">
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between"><h2 style="margin:0;font-size:15px">${ico("glass")} En la barra · ${bs.length?`${bs.length} ${bs.length===1?"cuenta abierta":"cuentas abiertas"}`:"sin cuentas abiertas"}</h2><button class="b-ui amar" data-barra-nueva>${ico("menu")}Pedir en barra</button></div>
+      ${bs.map(m=>{ const pend=pendienteMesa(m); return `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid rgba(255,255,255,.12)"><div><b>${nomMesa(m.n)}</b> · ${eur(pend)} · desde hace <span data-desde="${m.desde||ahora()}">${mmss(ahora()-(m.desde||ahora()))}</span><br><span>${esc(resumenConsumo(m))}</span></div>
+        <span class="val-bot"><button class="b-ui claro" data-barra-add="${m.n}">Añadir</button>${pend>0?`<button class="b-ui verde" data-cobrar="${m.n}" data-forma="tarjeta">Cobrado con tarjeta</button><button class="b-ui verde" data-cobrar="${m.n}" data-forma="efectivo">Cobrado en efectivo</button>`:`<button class="b-ui verde" data-cobrar="${m.n}" data-forma="online">Todo pagado · cerrar</button>`}</span></div>`; }).join("")}</div>`; };
   const cobHTML=()=>{ const ms=mesasCobro(); if(!ms.length) return "";
     return `<div class="k-ent" style="margin:0 0 14px;padding:12px;border:2px solid #3fa66b;border-radius:14px;background:rgba(63,166,107,.12)"><h2 style="margin:0 0 8px;font-size:15px">${ico("receipt")} Mesas por cobrar o liberar · ${ms.length}</h2>
       ${ms.map(m=>{ const pend=pendienteMesa(m), pide=cuentaDe(m.n); return `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid rgba(255,255,255,.12)"><div><b>Mesa ${m.n}</b> · ${pend>0?`${eur(pend)} por cobrar${pide?` · pide pagar con ${pide==="tarjeta"?"tarjeta":"efectivo"}`:""}`:`<span>Ya pagado online</span>`}</div>
@@ -2576,7 +2595,7 @@ function VKds({dest}){
   function imprimir(k){
     const b=cfgBar(), h=new Date(k.t).toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"});
     const html=`<!doctype html><html><head><meta charset="utf-8"><style>@page{size:80mm auto;margin:3mm}body{font:13px/1.35 monospace;width:72mm;margin:0;color:#000}h1{font-size:16px;margin:0 0 2px;text-align:center}.c{text-align:center}.g{font-size:20px;font-weight:700;text-align:center;margin:6px 0}hr{border:0;border-top:1px dashed #000}li{list-style:none;font-size:15px;margin:3px 0}ul{padding:0;margin:4px 0}</style></head><body>
-      <h1>${esc(b.nombre)}</h1><div class="c">${dest==="cocina"?"COCINA":"BARRA"} · ${h}</div><div class="g">${k.llevar?esc(k.codigo):"MESA "+k.mesa}</div>${k.pagado?`<div class="c">** PAGADO **</div>`:""}<hr>
+      <h1>${esc(b.nombre)}</h1><div class="c">${dest==="cocina"?"COCINA":"BARRA"} · ${h}</div><div class="g">${k.llevar?esc(k.codigo):nomMesa(k.mesa).toUpperCase()}</div>${k.pagado?`<div class="c">** PAGADO **</div>`:""}<hr>
       <ul>${k.items.map(x=>`<li>${x.q} x ${esc(x.n)}</li>`).join("")}</ul>${k.nota?`<hr><div>Nota: ${esc(k.nota)}</div>`:""}<hr><div class="c">${esc(k.id)}</div></body></html>`;
     const f=document.createElement("iframe"); f.style.cssText="position:fixed;right:0;bottom:0;width:0;height:0;border:0"; document.body.appendChild(f);
     f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
@@ -2584,7 +2603,7 @@ function VKds({dest}){
     marcarImpreso(k.id);
   }
   const tk=k=>{ const min=(ahora()-k.t)/60000; return `<div class="ticket ${min>=10?"ro":min>=5?"am":""} ${k.pagado?"pg":""}" data-tk="${k.id}">
-    <div class="tc"><b>${k.llevar?`${ico("bag")} ${esc(k.codigo)}`:`Mesa ${k.mesa}`}${k.pagado?`<span class="k-pg">· pagado</span>`:""}</b><span class="reloj" data-desde="${k.t}">${mmss(ahora()-k.t)}</span></div>
+    <div class="tc"><b>${k.llevar?`${ico("bag")} ${esc(k.codigo)}`:nomMesa(k.mesa)}${k.pagado?`<span class="k-pg">· pagado</span>`:""}</b><span class="reloj" data-desde="${k.t}">${mmss(ahora()-k.t)}</span></div>
     ${k.llevar?`<div class="nota" style="background:#ffe1e1">Para llevar · ${esc(k.nombre)} · recoge ${esc(k.hora)}</div>`:""}
     <ul>${k.items.map(x=>`<li><span class="q">${x.q}×</span>${esc(x.n)}</li>`).join("")}</ul>${k.nota?`<div class="nota">Nota: ${esc(k.nota)}</div>`:""}
     <div class="meta">${k.llevar?"Barra":zonaDe(k.mesa)+(camDe(k.mesa)?" · "+esc(nomCam(camDe(k.mesa))):"")}${k.inicioT?` · empezado hace ${mmss(ahora()-k.inicioT)}`:""}</div>
@@ -2596,17 +2615,20 @@ function VKds({dest}){
       <div class="k-res"><span class="pill">${ts.length} en marcha</span><span class="pill">${hechos.length} hechos hoy</span>${media?`<span class="pill">media ${mmss(media)}</span>`:""}</div>
       <div style="display:flex;gap:10px;align-items:center">${modoBadge()}${dest==="barra"?`<button class="sonido" data-comanda>${ico("menu")}Tomar nota</button>`:""}<button class="sonido" data-sonido aria-pressed="${sonidoOn()}">${ico("speaker")}${sonidoOn()?"Sonido":"Sin sonido"}</button><button class="sonido" data-imprimir aria-pressed="${imprimirOn()}" title="Imprime solo los pedidos pagados al llegar">${ico("receipt")}${imprimirOn()?"Imprime pagados":"Sin imprimir"}</button><span class="hora" id="hora">${hhmm(ahora())}</span></div></div>
       <div class="fich"><a class="b-ui claro" href="#fichar" target="_blank" rel="noopener">${ico("users")}Fichar entrada, pausa o salida</a><span class="peq-f">Con tu usuario y contraseña, en otra pantalla</span></div>
-      ${entHTML()}${avHTML()}${cobHTML()}
+      ${entHTML()}${barraHTML()}${avHTML()}${cobHTML()}
       <div class="k-cols"><section class="k-col"><h2><span>Nuevos</span><span>${nu.length}</span></h2>${nu.length?`<div class="k-grid">${nu.map(tk).join("")}</div>`:`<p class="vacio" style="color:#8f8577">Nada nuevo</p>`}</section>
       <section class="k-col"><h2><span>Preparando</span><span>${pr.length}</span></h2>${pr.length?`<div class="k-grid">${pr.map(tk).join("")}</div>`:`<p class="vacio" style="color:#8f8577">Nada en marcha</p>`}</section></div></div>`;
   }
   async function clic(e){
     activarAudio();
     if(await clicValidar(e.target,quienB)) return;
-    if(e.target.closest("[data-comanda]")) return Comanda.abrir(null,quienB);
-    const av=e.target.closest("[data-av]"); if(av){ const a=Store.get("avisos",av.dataset.av); await Acc.atender(av.dataset.av,quienB); toast(a&&a.tipo==="cuenta"?`Mesa ${a.mesa}: te encargas de la cuenta.`:`Te encargas de la mesa ${a?a.mesa:""}.`); return; }
+    if(e.target.closest("[data-comanda]")) return Comanda.abrir(null,quienB,"barra");
+    if(e.target.closest("[data-barra-nueva]")){ const nb=nuevaBarra(); if(!nb){ toast("Hay demasiadas cuentas de barra abiertas: cobra alguna antes."); return; } return Comanda.abrir(nb,quienB,"barra"); }
+    const ba=e.target.closest("[data-barra-add]"); if(ba) return Comanda.abrir(+ba.dataset.barraAdd,quienB,"barra");
+    const sb=e.target.closest("[data-serv-b]"); if(sb){ const a=Store.get("avisos",sb.dataset.servB); await Acc.servir(sb.dataset.servB,quienB); toast(a?`${nomMesa(a.mesa)}: servido.`:"Servido."); return; }
+    const av=e.target.closest("[data-av]"); if(av){ const a=Store.get("avisos",av.dataset.av); await Acc.atender(av.dataset.av,quienB); toast(a&&a.tipo==="cuenta"?`${nomMesa(a.mesa)}: te encargas de la cuenta.`:`Te encargas de ${a?nomMesa(a.mesa).toLowerCase():"la mesa"}.`); return; }
     if(await clicParcial(e.target,quienB)) return;
-    const cb=e.target.closest("[data-cobrar]"); if(cb){ if(!cb.dataset.seg){ cb.dataset.seg=1; cb.textContent="¿Seguro? Pulsa otra vez"; return; } const n=+cb.dataset.cobrar, tot=totalMesa(mesa(n)); await Acc.cerrar(n,quienB,cb.dataset.forma); toast(tot?`Mesa ${n}: cobrada (${eur(tot)}). Vuelve a estar libre.`:`Mesa ${n} libre.`); return; }
+    const cb=e.target.closest("[data-cobrar]"); if(cb){ if(!cb.dataset.seg){ cb.dataset.seg=1; cb.textContent="¿Seguro? Pulsa otra vez"; return; } const n=+cb.dataset.cobrar, tot=totalMesa(mesa(n)); await Acc.cerrar(n,quienB,cb.dataset.forma); toast(esBarra(n)?`${nomMesa(n)}: cobrada (${eur(tot)}). Cuenta cerrada.`:tot?`Mesa ${n}: cobrada (${eur(tot)}). Vuelve a estar libre.`:`Mesa ${n} libre.`); return; }
     const fi=e.target.closest("[data-fich]");
     if(fi){ const a=fi.dataset.fich;
       if(a==="salida" && !seguroSalida){ seguroSalida=true; return pintar(); }
@@ -2618,7 +2640,7 @@ function VKds({dest}){
     if(e.target.closest("[data-imprimir]")){ try{ localStorage.setItem(kImp,imprimirOn()?"0":"1"); if(imprimirOn()){ const ya=impresos(); tks().forEach(k=>{ if(!ya.has(k.id)) marcarImpreso(k.id); }); } }catch(_){} toast(imprimirOn()?"Se imprimirán solos los pedidos pagados que lleguen.":"Impresión automática apagada."); return pintar(); }
     const im=e.target.closest("[data-imp]"); if(im){ const k=Store.get("tickets",im.dataset.imp); if(k) imprimir(k); return; }
     const em=e.target.closest("[data-emp]"); if(em) return Acc.ticket(em.dataset.emp,"preparando");
-    const li=e.target.closest("[data-listo]"); if(li){ const k=Store.get("tickets",li.dataset.listo); await Acc.ticket(li.dataset.listo,"listo"); if(k) toast(`${lugar(k)} listo. Avisado ${k.llevar?"en barra":camDe(k.mesa)?nomCam(camDe(k.mesa)):"el personal de sala"}.`); }
+    const li=e.target.closest("[data-listo]"); if(li){ const k=Store.get("tickets",li.dataset.listo); await Acc.ticket(li.dataset.listo,"listo"); if(k) toast(`${lugar(k)} listo. Avisado ${k.llevar||esBarra(k.mesa)?"en barra":camDe(k.mesa)?nomCam(camDe(k.mesa)):"el personal de sala"}.`); }
   }
   function cambioF(e){ if(e.target.id==="yo-f" && !fijoF){ yoF=e.target.value; try{ localStorage.setItem("metriax-yo",yoF); }catch(_){} seguroSalida=false; pintar(); } }
   app.addEventListener("click",clic); app.addEventListener("change",cambioF);
@@ -3266,7 +3288,7 @@ function VPanel(){
   const facCuenta=f=>f.estado==="emitida" && !(f.tipo==="F2" && Fac.canjeDe(f));   // lo que suma en el libro (un ticket canjeado lo sustituye su F3)
   const facPill=f=>{ const e=Fac.estadoAeat(f), [c,t]=FAC_AEAT[e]||["",e]; return `<span class="pill ${c}">${Store.modo!=="supa"&&e==="correcto"?"Aceptada (simulado)":t}</span>`; };
   const facTipoPill=f=>`<span class="pill fac-t-${f.tipo[0]}">${esc((FAC_TIPOS[f.tipo]||[f.tipo,f.tipo])[1])}</span>`;
-  const lugarCuenta=c=>c.llevar?`Para llevar${c.codigo?` · ${esc(c.codigo)}`:""}`:c.mesa?`Mesa ${c.mesa}`:"Barra";
+  const lugarCuenta=c=>c.llevar?`Para llevar${c.codigo?` · ${esc(c.codigo)}`:""}`:c.mesa?nomMesa(c.mesa):"Barra";
   Fac.onCambio=()=>{ if(app.querySelector(".panel") && (panelTab==="facturacion"||hojaFac)) pintar(); };
 
   function facturacionV(){
