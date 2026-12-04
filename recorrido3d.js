@@ -542,6 +542,8 @@ function marco(ahora) {
 
 /* compilar antes de mostrar, para que el primer scroll no dé tirones */
 $('#rv3d-loadi').style.width = '100%';
+// subir todas las pantallas a la GPU antes de empezar: así no hay tirones la primera vez que aparece cada una
+for (const t of Object.values(T)) renderer.initTexture(t);
 renderer.shadowMap.needsUpdate = true; renderer.compile(scene, camera); renderer.render(scene, camera);
 leerScroll(); prog = objetivo;
 requestAnimationFrame(marco);
