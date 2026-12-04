@@ -544,6 +544,11 @@ function marco(ahora) {
 $('#rv3d-loadi').style.width = '100%';
 // subir todas las pantallas a la GPU antes de empezar: así no hay tirones la primera vez que aparece cada una
 for (const t of Object.values(T)) renderer.initTexture(t);
+// preparar todos los materiales (también los que aún no se ven) para que no se compilen a mitad del scroll
+cliente.userData.pan.set(T.m1_carta, T.m2_platos, 0.5); camarero.userData.pan.set(T.c2_sala, T.c2_sala, 0.5);
+for (const d of [cocina, barra, panel]) d.traverse(o => { if (o.isMesh && o.material && o.material.transparent && o.material.map === null && o.material.opacity === 0) { o.material.map = T.k1_cocina; o.visible = true; } });
+for (const o of [...ondas, ticketComida, ticketBebida]) o.visible = true;
+for (const r of Object.values(rutas)) { r.tubo.visible = r.luz.visible = true; }
 renderer.shadowMap.needsUpdate = true; renderer.compile(scene, camera); renderer.render(scene, camera);
 leerScroll(); prog = objetivo;
 requestAnimationFrame(marco);
