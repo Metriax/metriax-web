@@ -1269,7 +1269,7 @@ function loop(renderer,host,frame){let vis=false,acc=0,n=0,ratio=renderer.getPix
     ring.rotation.x=.05+my*.03;mirror.rotation.x=-ring.rotation.x;
     cam.position.set(mx*.3,.55,R+(narrow?5.4:4.6));cam.lookAt(0,-.4,0);
     if(!reduce){key.position.set(3+Math.sin(t*.42)*3.6,4+Math.cos(t*.3)*.8,6);rimL.position.x=Math.sin(t*.27)*4}
-    {const fcard=cards[front];haloTo.set(HD[front].sw||'#d7d8dc');haloCol.lerp(haloTo,1-Math.exp(-dt*4));halo.material.color.copy(haloCol);
+    {const fcard=cards[front];haloTo.set(/^#/.test(HD[front].sw||'')?HD[front].sw:'#d7d8dc');haloCol.lerp(haloTo,1-Math.exp(-dt*4));halo.material.color.copy(haloCol);
      halo.position.set(fcard.position.x*.96,fcard.position.y+.05,fcard.position.z-.55);halo.quaternion.copy(cam.quaternion);halo.material.opacity=.34*ease(clamp(intro,0,1))}
     renderer.render(scene,cam);
   });
