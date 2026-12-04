@@ -141,16 +141,29 @@ section{scroll-margin-top:64px}
 #disenos .eyebrow{color:var(--gray)}
 
 /* RECORRIDO EN VÍDEO (se mueve con el scroll) */
-#como{position:relative;height:520vh;background:#000;color:#f5f5f7;z-index:1}
+#como{position:relative;height:900vh;background:#000;color:#f5f5f7;z-index:1}
 #como .sticky{position:sticky;top:0;height:100vh;height:100svh;overflow:hidden;background:#000}
-#como canvas.rvx{position:absolute;inset:0;width:100%;height:100%;display:block}
-#como .rv-carga{position:absolute;inset:0;background:#000 center/cover no-repeat;transition:opacity .6s ease}
+#como canvas.rv3d{position:absolute;inset:0;width:100%;height:100%;display:block}
+#como .rv-velo{position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.82) 0%,rgba(0,0,0,.5) 26%,rgba(0,0,0,0) 48%),linear-gradient(0deg,rgba(0,0,0,.7) 0%,rgba(0,0,0,0) 34%)}
+#como .rv-cap{position:absolute;left:max(5vw,20px);bottom:clamp(36px,9vh,96px);width:min(440px,88vw);pointer-events:none}
+#como .paso{position:absolute;left:0;bottom:0;width:100%;opacity:0;transform:translateY(14px);transition:opacity .45s,transform .45s}
+#como .paso.on{opacity:1;transform:none}
+#como .paso .n{font:500 13px var(--mono);color:#a1a1a6;margin-bottom:10px}
+#como .paso h2{font-family:var(--display,inherit);font-size:clamp(30px,3.6vw,46px);font-weight:700;letter-spacing:-.045em;line-height:1.02;margin:0;color:#f5f5f7;text-wrap:balance}
+#como .paso p{color:#a1a1a6;margin:12px 0 0;font-size:17px;line-height:1.5;max-width:38ch}
+#como .dots{position:absolute;right:max(3vw,14px);top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:12px}
+#como .dots button{width:44px;height:22px;border:0;background:none;cursor:pointer;display:grid;place-items:center;padding:0}
+#como .dots button i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.28);transition:transform .3s,background .3s}
+#como .dots button.on i{background:#f5f5f7;transform:scale(1.5)}
+#como .dots button:focus-visible{outline:2px solid #f5f5f7;outline-offset:2px;border-radius:6px}
+#como .rv-barra{position:absolute;left:0;bottom:0;height:2px;width:100%;background:rgba(255,255,255,.08)}
+#como .rv-barra i{display:block;height:100%;background:linear-gradient(90deg,#fff,#a1a1a6);transform-origin:left;transform:scaleX(0)}
+#como .rv-carga{position:absolute;inset:0;display:grid;place-items:center;background:#000;transition:opacity .6s}
 #como .rv-carga.fuera{opacity:0;pointer-events:none}
-#como .rv-prog{position:absolute;left:50%;bottom:max(22px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(220px,46vw);height:8px;padding:2px;border-radius:999px;
-  background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 8px 24px -8px rgba(0,0,0,.6);z-index:2}
-#como .rv-prog i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,rgba(255,255,255,.75),#fff);transform-origin:left;transform:scaleX(0);box-shadow:0 0 10px rgba(255,255,255,.45)}
-@media (max-width:900px){#como{height:440vh}}
+#como .rv-carga div{width:180px;text-align:center;font-size:14px;color:#a1a1a6}
+#como .rv-carga b{display:block;height:2px;background:rgba(255,255,255,.14);border-radius:2px;margin-top:12px;overflow:hidden}
+#como .rv-carga b i{display:block;height:100%;width:0;background:#f5f5f7;transition:width .2s}
+@media (max-width:700px){#como{height:760vh}#como .rv-velo{background:linear-gradient(0deg,rgba(0,0,0,.92) 0%,rgba(0,0,0,.85) 26%,rgba(0,0,0,0) 46%)}#como .rv-cap{left:20px;right:20px;width:auto;bottom:max(28px,env(safe-area-inset-bottom))}#como .dots{display:none}}
 
 /* GALLERY */
 .gal{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:36px 28px;perspective:1200px;max-width:980px;margin-inline:auto}
@@ -467,9 +480,12 @@ footer .wrap.fgrid{grid-auto-rows:auto}footer .wrap.fgrid>.ft{height:auto}footer
 
 <section id="como" aria-label="Cómo funciona: el recorrido de un pedido">
   <div class="sticky">
-    <canvas class="rvx" role="img" aria-label="Vídeo del recorrido de un pedido: el cliente toca la tarjeta NFC de su mesa, pide desde el móvil, la comanda llega a cocina y a barra, y el camarero la sirve."></canvas>
-    <div class="rv-carga" style="background-image:url('/video/recorrido/portada.webp')" aria-hidden="true"></div>
-    <div class="rv-prog" aria-hidden="true"><i></i></div>
+    <canvas class="rv3d" id="rv3d" role="img" aria-label="Escena 3D: el cliente acerca el móvil a la tarjeta NFC de su mesa, pide, la comanda llega a cocina y barra, el camarero lo ve en su móvil, el cliente paga y el dueño lo sigue todo en su panel."></canvas>
+    <div class="rv-velo" aria-hidden="true"></div>
+    <div class="rv-cap" id="rv3d-cap" aria-live="polite"></div>
+    <nav class="dots" id="rv3d-dots" aria-label="Pasos del recorrido"></nav>
+    <div class="rv-barra" aria-hidden="true"><i id="rv3d-barra"></i></div>
+    <div class="rv-carga" id="rv3d-load"><div>Preparando la escena<b><i id="rv3d-loadi"></i></b></div></div>
   </div>
 </section>
 
@@ -1260,6 +1276,6 @@ function loop(renderer,host,frame){let vis=false,acc=0,n=0,ratio=renderer.getPix
 })();
 
 </script>
-<script src="/recorrido.js" defer></script>
+<script type="module" src="/recorrido3d.js"></script>
 </body>
 </html>
